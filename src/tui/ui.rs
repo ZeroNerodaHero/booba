@@ -33,7 +33,6 @@ pub struct Areas {
     pub tasks: Rect,
     pub objectives: Rect,
     pub center: Rect,
-    pub meta: Rect,
     pub status: Rect,
     pub keys: Option<Rect>,
 }
@@ -45,7 +44,6 @@ impl Areas {
             Pane::Tasks => self.tasks,
             Pane::Objectives => self.objectives,
             Pane::Center => self.center,
-            Pane::Meta => self.meta,
         }
     }
 }
@@ -60,23 +58,11 @@ pub fn layout(area: Rect, s: &Settings) -> Areas {
     } else {
         (bottom, None)
     };
-    let center_width = 100 - s.side_width - s.objectives_width - s.master_width;
-    let mut widths = [
-        s.side_width,
-        s.objectives_width,
-        center_width,
-        s.master_width,
-    ];
-    if s.master_left {
-        widths.reverse();
-    }
-    let mut columns: [Rect; 4] = Layout::horizontal(widths.map(Constraint::Fill))
-        .spacing(-1)
-        .areas(main);
-    if s.master_left {
-        columns.reverse();
-    }
-    let [side, objectives, center, meta] = columns;
+    let center_width = 100 - s.side_width - s.objectives_width;
+    let [side, objectives, center] =
+        Layout::horizontal([s.side_width, s.objectives_width, center_width].map(Constraint::Fill))
+            .spacing(-1)
+            .areas(main);
     let (term_h, tasks_h) = (s.term_height, 100 - s.term_height);
     let heights = if s.term_bottom {
         [tasks_h, term_h]
@@ -97,7 +83,6 @@ pub fn layout(area: Rect, s: &Settings) -> Areas {
         tasks,
         objectives,
         center,
-        meta,
         status,
         keys,
     }
@@ -114,16 +99,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let panes: Vec<(Pane, Rect)> = if app.zoomed {
         vec![(app.focus, areas.main)]
     } else {
-        let mut panes: Vec<_> = [
-            Pane::Terminal,
-            Pane::Tasks,
-            Pane::Objectives,
-            Pane::Center,
-            Pane::Meta,
-        ]
-        .into_iter()
-        .filter(|&p| p != app.focus)
-        .collect();
+        let mut panes: Vec<_> = [Pane::Terminal, Pane::Tasks, Pane::Objectives, Pane::Center]
+            .into_iter()
+            .filter(|&p| p != app.focus)
+            .collect();
         panes.push(app.focus);
         panes.into_iter().map(|p| (p, areas.rect(p))).collect()
     };
@@ -149,7 +128,6 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             Pane::Tasks => draw_tasks(f, app, inner, focused),
             Pane::Objectives => draw_objectives(f, app, inner, focused),
             Pane::Center => draw_center(f, app, inner, focused),
-            Pane::Meta => draw_meta(f, app, inner, focused),
         }
         if !focused {
             f.buffer_mut()
@@ -323,14 +301,14 @@ fn pane_title(app: &App, pane: Pane, focused: bool) -> Line<'static> {
             }
         }
         Pane::Objectives => spans.push(Span::styled("objectives", name_style)),
-        Pane::Center => match app.center.as_deref().and_then(|id| app.agent(id)) {
+        Pane::Center => match app.agent(&app.center) {
             Some(agent) => {
-                let kind = if agent.role == Role::Worker {
-                    "task"
-                } else {
-                    "master"
+                let name = match agent.role {
+                    Role::Meta => "meta".to_string(),
+                    Role::Master => format!("master:{}", agent.label),
+                    Role::Worker => format!("task:{}", agent.label),
                 };
-                spans.push(Span::styled(format!("{kind}:{}", agent.label), name_style));
+                spans.push(Span::styled(name, name_style));
                 if agent.role == Role::Worker
                     && let Some(master) = app.master_of(&agent.id)
                 {
@@ -354,20 +332,8 @@ fn pane_title(app: &App, pane: Pane, focused: bool) -> Line<'static> {
                     spans.push(Span::styled(format!("{} queued", agent.queued), dim));
                 }
             }
-            None => spans.push(Span::styled("master", name_style)),
+            None => spans.push(Span::styled(app.center.clone(), name_style)),
         },
-        Pane::Meta => {
-            spans.push(Span::styled("meta", name_style));
-            spans.push(sep.clone());
-            spans.push(Span::styled("prompt master", dim));
-            if let Some(meta) = app.agent("meta")
-                && meta.status != Status::Idle
-            {
-                let doing = agent_state(meta).0;
-                spans.push(sep.clone());
-                spans.push(Span::styled(doing.label(), Style::new().fg(doing.color())));
-            }
-        }
     }
     spans.push(Span::raw(" "));
     Line::from(spans)
@@ -506,7 +472,7 @@ fn draw_tasks(f: &mut Frame, app: &mut App, inner: Rect, focused: bool) {
         let (doing, since) = agent_state(agent);
         let label = truncate(&agent.label, room);
         let pad = room.saturating_sub(label.width());
-        let label_style = if app.center.as_deref() == Some(id.as_str()) {
+        let label_style = if app.center == *id {
             Style::new().add_modifier(Modifier::BOLD)
         } else if doing == Doing::Done {
             dim
@@ -539,27 +505,29 @@ pub const OBJECTIVE_ROWS: usize = 2;
 
 fn draw_objectives(f: &mut Frame, app: &mut App, inner: Rect, focused: bool) {
     let dim = Style::new().fg(Color::DarkGray);
-    if app.objectives.is_empty() {
-        let lines = vec![
-            Line::styled("no objectives yet", dim),
-            Line::styled("tell meta what you want", dim),
-        ];
-        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
-        return;
-    }
     let fits = (inner.height as usize / OBJECTIVE_ROWS).max(1);
-    let picked = app.picked();
-    app.objectives_offset = scroll_to(app.objectives_offset, picked, app.objectives.len(), fits);
+    let (picked, rows) = (app.picked_row(), app.objectives.len() + 1);
+    app.objectives_offset = scroll_to(app.objectives_offset, Some(picked), rows, fits);
     let width = inner.width as usize;
-    for (i, o) in app
-        .objectives
-        .iter()
-        .enumerate()
-        .skip(app.objectives_offset)
-        .take(fits)
-    {
-        let (doing, since) = objective_state(app, o);
-        let title_style = if picked == Some(i) {
+    for row in (app.objectives_offset..rows).take(fits) {
+        let (title, (doing, since), folder) = match row.checked_sub(1) {
+            None => {
+                let meta = app.agent("meta").map_or((Doing::Idle, None), agent_state);
+                ("0 meta".to_string(), meta, None)
+            }
+            Some(i) => {
+                let o = &app.objectives[i];
+                let folder = app
+                    .agent(&o.master)
+                    .and_then(|m| folder_label(&app.root, &m.cwd));
+                (
+                    format!("{} {}", o.number, o.title),
+                    objective_state(app, o),
+                    folder,
+                )
+            }
+        };
+        let title_style = if picked == row {
             Style::new().add_modifier(Modifier::BOLD)
         } else if doing == Doing::Done {
             dim
@@ -573,26 +541,20 @@ fn draw_objectives(f: &mut Frame, app: &mut App, inner: Rect, focused: bool) {
         if let Some(since) = since {
             status.push(Span::styled(format!(" {}", elapsed(since)), dim));
         }
-        if let Some(folder) = app
-            .agent(&o.master)
-            .and_then(|m| folder_label(&app.root, &m.cwd))
-        {
+        if let Some(folder) = folder {
             status.push(Span::styled(format!(" · {folder}"), dim));
         }
         let lines = [
-            Line::styled(
-                truncate(&format!("{} {}", o.number, o.title), width),
-                title_style,
-            ),
+            Line::styled(truncate(&title, width), title_style),
             Line::from(status),
         ];
-        let top = inner.y + ((i - app.objectives_offset) * OBJECTIVE_ROWS) as u16;
-        for (row, mut line) in lines.into_iter().enumerate() {
-            let y = top + row as u16;
+        let top = inner.y + ((row - app.objectives_offset) * OBJECTIVE_ROWS) as u16;
+        for (i, mut line) in lines.into_iter().enumerate() {
+            let y = top + i as u16;
             if y >= inner.bottom() {
                 break;
             }
-            if focused && picked == Some(i) {
+            if focused && picked == row {
                 line = line.patch_style(Style::new().add_modifier(Modifier::REVERSED));
             }
             f.render_widget(
@@ -605,56 +567,35 @@ fn draw_objectives(f: &mut Frame, app: &mut App, inner: Rect, focused: bool) {
             );
         }
     }
+    if app.objectives.is_empty() {
+        let skip = OBJECTIVE_ROWS as u16 + 1;
+        let hint = Rect {
+            y: inner.y + skip,
+            height: inner.height.saturating_sub(skip),
+            ..inner
+        };
+        let text = "tell meta what you want: each objective it starts shows up here";
+        f.render_widget(
+            Paragraph::new(Line::styled(text, dim)).wrap(Wrap { trim: true }),
+            hint,
+        );
+    }
 }
 
 fn draw_center(f: &mut Frame, app: &mut App, inner: Rect, focused: bool) {
-    let Some(id) = app.center.clone().filter(|id| app.agent(id).is_some()) else {
-        let side = if app.settings.master_left {
-            "left"
-        } else {
-            "right"
-        };
-        let dim = Style::new().fg(Color::DarkGray);
-        let lines = vec![
-            Line::styled(
-                "No objectives yet.",
-                Style::new().add_modifier(Modifier::BOLD),
-            ),
-            Line::default(),
-            Line::styled(
-                format!(
-                    "Tell meta what you want in the {side} pane. It starts a master agent for \
-                     each objective, and the objective you pick shows its master here."
-                ),
-                dim,
-            ),
-        ];
-        f.render_widget(
-            Paragraph::new(lines).wrap(Wrap { trim: true }),
-            inner.inner(Margin::new(1, 1)),
-        );
-        return;
-    };
+    let id = app.center.clone();
     let Some(agent) = app.agent(&id) else { return };
     let hint = (agent.role == Role::Worker).then(|| {
         let master = app.master_of(&id).unwrap_or_default();
         let n = app.objective_number(&master).unwrap_or(0);
         format!("read-only: subagents take orders from {master} (C-b {n})")
     });
-    let placeholder = format!("talk to {}", agent.label);
+    let placeholder = if agent.role == Role::Meta {
+        "tell meta what you want".to_string()
+    } else {
+        format!("talk to {}", agent.label)
+    };
     draw_conversation(f, app, &id, inner, focused, &placeholder, hint);
-}
-
-fn draw_meta(f: &mut Frame, app: &mut App, inner: Rect, focused: bool) {
-    draw_conversation(
-        f,
-        app,
-        "meta",
-        inner,
-        focused,
-        "tell meta what you want",
-        None,
-    );
 }
 
 fn draw_conversation(
@@ -1040,37 +981,34 @@ fn draw_status(f: &mut Frame, app: &mut App, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         );
     }
-    put(f, &mut x, area.y, limit, "[booba] ", bar);
-    let meta_flag = if app.agent("meta").is_some_and(|a| a.status == Status::Ask) {
-        "!"
-    } else {
-        ""
-    };
-    let hit = put(f, &mut x, area.y, limit, &format!("0:meta{meta_flag}"), bar);
-    app.hits.push((hit, Click::Focus(Pane::Meta)));
-    let center_master = app.center.as_deref().and_then(|id| app.master_of(id));
-    let chips: Vec<(u32, String, bool)> = app
-        .objectives
-        .iter()
-        .map(|o| {
-            let current = center_master.as_deref() == Some(o.master.as_str());
-            let waiting = objective_state(app, o).0 == Doing::NeedsYou;
-            let flags = format!(
-                "{}{}",
-                if current { "*" } else { "" },
-                if waiting { "!" } else { "" }
-            );
-            (o.number, format!("{}:{}{flags}", o.number, o.slug), current)
-        })
-        .collect();
-    for (number, label, current) in chips {
+    put(f, &mut x, area.y, limit, "[booba]", bar);
+    let picked = app.picked_row();
+    let meta_waiting = app.agent("meta").is_some_and(|a| a.status == Status::Ask);
+    let mut chips = vec![(0, "meta".to_string(), picked == 0, meta_waiting)];
+    chips.extend(app.objectives.iter().enumerate().map(|(i, o)| {
+        let waiting = objective_state(app, o).0 == Doing::NeedsYou;
+        (o.number, o.slug.clone(), picked == i + 1, waiting)
+    }));
+    for (number, name, current, waiting) in chips {
         put(f, &mut x, area.y, limit, " ", bar);
+        let flags = format!(
+            "{}{}",
+            if current { "*" } else { "" },
+            if waiting { "!" } else { "" }
+        );
         let style = if current {
             bar.add_modifier(Modifier::BOLD)
         } else {
             bar
         };
-        let hit = put(f, &mut x, area.y, limit, &label, style);
+        let hit = put(
+            f,
+            &mut x,
+            area.y,
+            limit,
+            &format!("{number}:{name}{flags}"),
+            style,
+        );
         app.hits.push((hit, Click::Objective(number)));
     }
 }
@@ -1095,7 +1033,6 @@ fn hints(app: &App) -> Vec<(String, String)> {
             h("h j k l", "move"),
             h("o", "next pane"),
             h("z", "zoom"),
-            h("m", "flip sides"),
             h("s", "settings"),
             h("0", "meta"),
             h("1-9", "objective"),
@@ -1136,30 +1073,23 @@ fn hints(app: &App) -> Vec<(String, String)> {
         }
         Pane::Objectives => {
             out.push(h("j/k", "pick"));
-            out.push(h("enter", "talk to its master"));
+            out.push(h("enter", "talk to it"));
         }
-        Pane::Center | Pane::Meta => {
-            let id = if app.focus == Pane::Meta {
-                Some("meta".to_string())
-            } else {
-                app.center.clone()
-            };
-            match id.as_deref().and_then(|id| app.agent(id)) {
-                Some(agent) if agent.role == Role::Worker => {
-                    out.push(h("read-only", "subagents take orders from their master"))
-                }
-                Some(agent) => {
-                    if agent.approval.is_some() && app.input_is_empty(&agent.id) {
-                        out.push(h("y/n", "allow / deny"));
-                    }
-                    out.push(h("enter", "send"));
-                    out.push(h("alt-enter", "newline"));
-                    out.push(h("ctrl-v", "paste image"));
-                    out.push(h("pgup/pgdn", "scroll"));
-                }
-                None => {}
+        Pane::Center => match app.agent(&app.center) {
+            Some(agent) if agent.role == Role::Worker => {
+                out.push(h("read-only", "subagents take orders from their master"))
             }
-        }
+            Some(agent) => {
+                if agent.approval.is_some() && app.input_is_empty(&agent.id) {
+                    out.push(h("y/n", "allow / deny"));
+                }
+                out.push(h("enter", "send"));
+                out.push(h("alt-enter", "newline"));
+                out.push(h("ctrl-v", "paste image"));
+                out.push(h("pgup/pgdn", "scroll"));
+            }
+            None => {}
+        },
     }
     out.push(h("C-b z", "zoom"));
     out.push(h("C-b d", "detach"));
@@ -1172,24 +1102,22 @@ fn draw_keybar(f: &mut Frame, app: &mut App, area: Rect) {
     let dim = Style::new().fg(Color::DarkGray);
     let mut x = area.x;
 
-    let center = match app.center.as_deref().and_then(|id| app.agent(id)) {
-        Some(agent) if agent.role == Role::Worker => "task",
-        _ => "master",
+    let center = match app.agent(&app.center).map(|a| a.role) {
+        Some(Role::Master) => "master",
+        Some(Role::Worker) => "task",
+        _ => "meta",
     };
     let mut side = [(Pane::Terminal, "term"), (Pane::Tasks, "tasks")];
     if app.settings.term_bottom {
         side.reverse();
     }
-    let (objectives, middle, meta) = (
-        [(Pane::Objectives, "objectives")],
-        [(Pane::Center, center)],
-        [(Pane::Meta, "meta")],
-    );
-    let mut columns = [&side[..], &objectives, &middle, &meta];
-    if app.settings.master_left {
-        columns.reverse();
-    }
-    for (pane, name) in columns.concat() {
+    let chips = [
+        side[0],
+        side[1],
+        (Pane::Objectives, "objectives"),
+        (Pane::Center, center),
+    ];
+    for (pane, name) in chips {
         let style = if pane == app.focus {
             Style::new()
                 .bg(Color::Green)
@@ -1388,9 +1316,8 @@ fn draw_help(f: &mut Frame, app: &mut App) {
         ("  h j k l / ←↓↑→", "move between panes".into()),
         ("  o", "next pane".into()),
         ("  z", "zoom the focused pane".into()),
-        ("  m", "flip the prompt master left / right".into()),
         ("  s", "settings: layout, widths, key bar".into()),
-        ("  0", "meta pane".into()),
+        ("  0", "meta: tell it what you want".into()),
         ("  1-9", "objective N: its master and its tasks".into()),
         ("  t", "next shared terminal".into()),
         ("  w", "let agents type into this terminal".into()),
@@ -1409,14 +1336,14 @@ fn draw_help(f: &mut Frame, app: &mut App) {
         ),
         (
             "objectives",
-            "j/k picks one, showing its master and tasks".into(),
+            "j/k picks meta or an objective to talk to".into(),
         ),
         (
             "tasks",
             "its subagents: j/k shows one, Enter focuses".into(),
         ),
         (
-            "center/meta",
+            "conversation",
             "Enter send, Alt-Enter newline, PgUp/PgDn".into(),
         ),
         (

@@ -26,16 +26,9 @@ pub enum Pane {
     Tasks,
     Objectives,
     Center,
-    Meta,
 }
 
-const ORDER: [Pane; 5] = [
-    Pane::Terminal,
-    Pane::Tasks,
-    Pane::Objectives,
-    Pane::Center,
-    Pane::Meta,
-];
+const ORDER: [Pane; 4] = [Pane::Terminal, Pane::Tasks, Pane::Objectives, Pane::Center];
 
 #[derive(Clone, Copy)]
 enum Dir {
@@ -48,7 +41,7 @@ enum Dir {
 /// A pane border the person is dragging with the mouse.
 #[derive(Clone, Copy)]
 enum Drag {
-    /// The edge of this pane's column that faces the center.
+    /// The right edge of this pane's column.
     Width(Pane),
     TermSplit,
 }
@@ -91,7 +84,8 @@ pub struct App {
     pub objectives: Vec<ObjectiveView>,
     pub terms: Vec<ClientTerm>,
     pub term: usize,
-    pub center: Option<String>,
+    /// The agent the center pane talks to: meta, a master, or a worker to watch.
+    pub center: String,
     pub tasks_sel: String,
     pub tasks_offset: usize,
     pub objectives_offset: usize,
@@ -132,11 +126,11 @@ impl App {
             objectives: Vec::new(),
             terms: Vec::new(),
             term: 0,
-            center: None,
-            tasks_sel: String::new(),
+            center: "meta".into(),
+            tasks_sel: "meta".into(),
             tasks_offset: 0,
             objectives_offset: 0,
-            focus: Pane::Meta,
+            focus: Pane::Center,
             settings: Settings::load(),
             settings_open: None,
             zoomed: false,
@@ -214,16 +208,10 @@ impl App {
                 self.objectives = objectives;
                 self.terms = terms.into_iter().map(ClientTerm::new).collect();
                 self.term = self.term.min(self.terms.len().saturating_sub(1));
-                if self
-                    .center
-                    .as_deref()
-                    .is_none_or(|c| self.agent(c).is_none())
-                {
-                    self.center = self.default_center();
+                if self.agent(&self.center).is_none() {
+                    self.set_center("meta".into());
                 }
-                if self.center.is_some() {
-                    self.focus = Pane::Center;
-                }
+                self.focus = Pane::Center;
             }
             ServerMsg::Agent { agent } => match self.agents.iter_mut().find(|a| a.id == agent.id) {
                 Some(existing) => *existing = agent,
@@ -244,9 +232,11 @@ impl App {
             {
                 Some(existing) => *existing = objective,
                 None => {
-                    if self.center.is_none() || self.focus == Pane::Meta {
-                        self.set_center(objective.master.clone());
-                    }
+                    let n = objective.number;
+                    self.flash(format!(
+                        "started objective #{n} {}: C-b {n} opens it",
+                        objective.title
+                    ));
                     self.objectives.push(objective);
                 }
             },
@@ -288,15 +278,6 @@ impl App {
         }
     }
 
-    fn default_center(&self) -> Option<String> {
-        let open = self
-            .objectives
-            .iter()
-            .find(|o| !o.done)
-            .or(self.objectives.last());
-        open.map(|o| o.master.clone())
-    }
-
     pub fn agent(&self, id: &str) -> Option<&AgentView> {
         self.agents.iter().find(|a| a.id == id)
     }
@@ -325,8 +306,20 @@ impl App {
 
     /// The objective whose master, or one of its workers, is in the center.
     pub fn picked(&self) -> Option<usize> {
-        let master = self.center.as_deref().and_then(|id| self.master_of(id))?;
+        let master = self.master_of(&self.center)?;
         self.objectives.iter().position(|o| o.master == master)
+    }
+
+    /// The objectives list leads with meta, then one row per objective.
+    pub fn picked_row(&self) -> usize {
+        self.picked().map_or(0, |i| i + 1)
+    }
+
+    fn row_lead(&self, row: usize) -> Option<String> {
+        match row {
+            0 => Some("meta".into()),
+            _ => self.objectives.get(row - 1).map(|o| o.master.clone()),
+        }
     }
 
     /// The picked objective's workers.
@@ -354,25 +347,12 @@ impl App {
             .map(|(_, id, request_id)| (id, request_id))
     }
 
-    /// The agent the person is looking at: meta when its pane is focused, else the center one.
-    fn focused_agent(&self) -> Option<String> {
-        if self.focus == Pane::Meta {
-            Some("meta".into())
-        } else {
-            self.center.clone()
-        }
-    }
-
     /// The conversation the person can type into right now, if any.
     fn input_target(&self) -> Option<String> {
-        match self.focus {
-            Pane::Meta => Some("meta".into()),
-            Pane::Center => self
-                .center
-                .clone()
-                .filter(|id| self.agent(id).is_some_and(|a| a.role != Role::Worker)),
-            _ => None,
-        }
+        let open = self
+            .agent(&self.center)
+            .is_some_and(|a| a.role != Role::Worker);
+        (self.focus == Pane::Center && open).then(|| self.center.clone())
     }
 
     pub fn input_is_empty(&self, id: &str) -> bool {
@@ -389,18 +369,22 @@ impl App {
 
     fn set_center(&mut self, id: String) {
         self.tasks_sel = id.clone();
-        self.center = Some(id);
+        self.center = id;
     }
 
+    /// Objective 0 is meta.
     fn show_objective(&mut self, n: u32) {
-        match self
-            .objectives
-            .iter()
-            .find(|o| o.number == n)
-            .map(|o| o.master.clone())
-        {
-            Some(master) => {
-                self.set_center(master);
+        let lead = match n {
+            0 => Some("meta".to_string()),
+            _ => self
+                .objectives
+                .iter()
+                .find(|o| o.number == n)
+                .map(|o| o.master.clone()),
+        };
+        match lead {
+            Some(id) => {
+                self.set_center(id);
                 self.focus_pane(Pane::Center);
             }
             None => self.flash(format!("no objective #{n}")),
@@ -479,12 +463,7 @@ impl App {
             Pane::Terminal => self.terminal_key(key),
             Pane::Tasks => self.tasks_key(key),
             Pane::Objectives => self.objectives_key(key),
-            Pane::Center => {
-                if let Some(id) = self.center.clone() {
-                    self.conversation_key(&id, key);
-                }
-            }
-            Pane::Meta => self.conversation_key("meta", key),
+            Pane::Center => self.conversation_key(&self.center.clone(), key),
         }
     }
 
@@ -507,17 +486,9 @@ impl App {
                 self.focus_pane(ORDER[(i + 1) % ORDER.len()]);
             }
             KeyCode::Char('z') => self.zoomed = !self.zoomed,
-            KeyCode::Char('m') => {
-                self.change_setting(Field::MasterSide, 0);
-                self.flash(if self.settings.master_left {
-                    "prompt master moved left"
-                } else {
-                    "prompt master moved right"
-                });
-            }
             KeyCode::Char('s') => self.toggle_settings(),
-            KeyCode::Char('0') | KeyCode::Char('c') => self.focus_pane(Pane::Meta),
-            KeyCode::Char(c @ '1'..='9') => self.show_objective(c as u32 - '0' as u32),
+            KeyCode::Char('c') => self.show_objective(0),
+            KeyCode::Char(c @ '0'..='9') => self.show_objective(c as u32 - '0' as u32),
             KeyCode::Char('t') => {
                 if self.terms.len() > 1 {
                     self.term = (self.term + 1) % self.terms.len();
@@ -539,9 +510,8 @@ impl App {
                 }
             }
             KeyCode::Char('x') => {
-                if let Some(agent) = self.focused_agent() {
-                    self.send(ClientMsg::Interrupt { agent });
-                }
+                let agent = self.center.clone();
+                self.send(ClientMsg::Interrupt { agent });
             }
             KeyCode::Char(c @ ('y' | 'n')) => match self.oldest_approval() {
                 Some((agent, request_id)) => {
@@ -638,9 +608,8 @@ impl App {
                 }
             }
             "stop" | "interrupt" => {
-                if let Some(agent) = rest.first().map(|s| s.to_string()).or_else(|| self.focused_agent()) {
-                    self.send(ClientMsg::Interrupt { agent });
-                }
+                let agent = rest.first().map_or_else(|| self.center.clone(), |s| s.to_string());
+                self.send(ClientMsg::Interrupt { agent });
             }
             "image" | "img" => {
                 let Some(target) = self.input_target() else { return self.flash("focus meta or a master first, then :image <path>") };
@@ -695,31 +664,20 @@ impl App {
             }
             _ => return,
         };
-        self.select_task(rows[next].clone());
-    }
-
-    fn select_task(&mut self, id: String) {
-        self.center = Some(id.clone());
-        self.tasks_sel = id;
+        self.set_center(rows[next].clone());
     }
 
     fn objectives_key(&mut self, key: KeyEvent) {
-        if self.objectives.is_empty() {
-            return;
-        }
-        let (i, last) = (self.picked(), self.objectives.len() - 1);
+        let row = self.picked_row();
         let next = match key.code {
-            KeyCode::Up | KeyCode::Char('k') => i.map_or(0, |i| i.saturating_sub(1)),
-            KeyCode::Down | KeyCode::Char('j') => i.map_or(0, |i| (i + 1).min(last)),
-            KeyCode::Enter => {
-                if self.center.is_some() {
-                    self.focus_pane(Pane::Center);
-                }
-                return;
-            }
+            KeyCode::Up | KeyCode::Char('k') => row.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => (row + 1).min(self.objectives.len()),
+            KeyCode::Enter => return self.focus_pane(Pane::Center),
             _ => return,
         };
-        self.set_center(self.objectives[next].master.clone());
+        if let Some(lead) = self.row_lead(next) {
+            self.set_center(lead);
+        }
     }
 
     fn conversation_key(&mut self, id: &str, key: KeyEvent) {
@@ -873,10 +831,8 @@ impl App {
         if !a.main.contains(Position { x, y }) {
             return None;
         }
-        for pane in [Pane::Terminal, Pane::Objectives, Pane::Meta] {
-            let r = a.rect(pane);
-            let edge = if r.x < a.center.x { r.right() - 1 } else { r.x };
-            if x == edge {
+        for pane in [Pane::Terminal, Pane::Objectives] {
+            if x + 1 == a.rect(pane).right() {
                 return Some(Drag::Width(pane));
             }
         }
@@ -892,17 +848,11 @@ impl App {
         let s = &mut self.settings;
         match drag {
             Drag::Width(pane) => {
-                let r = a.rect(pane);
-                let cells = if r.x < a.center.x {
-                    (x + 1).saturating_sub(r.x)
+                let width = pct((x + 1).saturating_sub(a.rect(pane).x), a.main.width);
+                if pane == Pane::Objectives {
+                    s.set_objectives_width(width);
                 } else {
-                    r.right().saturating_sub(x)
-                };
-                let width = pct(cells, a.main.width);
-                match pane {
-                    Pane::Objectives => s.set_objectives_width(width),
-                    Pane::Meta => s.set_master_width(width),
-                    _ => s.set_side_width(width),
+                    s.set_side_width(width);
                 }
             }
             Drag::TermSplit => {
@@ -947,13 +897,13 @@ impl App {
                     Pane::Tasks => {
                         if let Some(id) = self.task_rows().into_iter().nth(row + self.tasks_offset)
                         {
-                            self.select_task(id);
+                            self.set_center(id);
                         }
                     }
                     Pane::Objectives => {
                         let index = row / ui::OBJECTIVE_ROWS + self.objectives_offset;
-                        if let Some(o) = self.objectives.get(index) {
-                            self.set_center(o.master.clone());
+                        if let Some(lead) = self.row_lead(index) {
+                            self.set_center(lead);
                         }
                     }
                     _ => {}
@@ -1022,11 +972,7 @@ impl App {
                 return;
             }
             Pane::Tasks | Pane::Objectives => return,
-            Pane::Center => match self.center.clone() {
-                Some(id) => id,
-                None => return,
-            },
-            Pane::Meta => "meta".to_string(),
+            Pane::Center => self.center.clone(),
         };
         let scroll = self.scrolls.entry(id).or_default();
         *scroll = (*scroll as isize + delta).max(0) as usize;

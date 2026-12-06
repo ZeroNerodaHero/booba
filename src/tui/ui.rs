@@ -1,11 +1,11 @@
 use std::path::Path;
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Margin, Rect, Size};
+use ratatui::layout::{Constraint, Layout, Margin, Position, Rect, Size};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::merge::MergeStrategy;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use ratatui_image::sliced::{SignedPosition, SlicedImage};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -91,6 +91,8 @@ pub fn layout(area: Rect, s: &Settings) -> Areas {
 pub fn draw(f: &mut Frame, app: &mut App) {
     app.area = f.area();
     app.hits.clear();
+    app.term_area = Rect::default();
+    app.chat = Chat::default();
     if f.area().width < 60 || f.area().height < 12 {
         f.render_widget(Paragraph::new("booba needs at least 60x12"), f.area());
         return;
@@ -132,6 +134,21 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         if !focused {
             f.buffer_mut()
                 .set_style(inner, Style::new().add_modifier(Modifier::DIM));
+        }
+    }
+    if let Some(sel) = app.selection.filter(|s| s.anchor != s.head) {
+        // 256-color black: terminals draw bold ANSI black as grey, which vanishes on the highlight.
+        let style = Style::new().fg(Color::Indexed(16)).bg(Color::Gray);
+        let (start, end) = sel.ends();
+        for y in start.y..=end.y {
+            let from = if y == start.y { start.x } else { sel.area.x };
+            let to = if y == end.y {
+                end.x
+            } else {
+                sel.area.right() - 1
+            };
+            f.buffer_mut()
+                .set_style(Rect::new(from, y, to + 1 - from, 1), style);
         }
     }
     for &(pane, rect) in &panes {
@@ -367,14 +384,6 @@ fn to_color(c: vt100::Color) -> Color {
 
 fn draw_terminal(f: &mut Frame, app: &mut App, inner: Rect, focused: bool) {
     let Some(t) = app.terms.get_mut(app.term) else {
-        let hint = Paragraph::new(vec![
-            Line::styled("no shared terminal", Style::new().fg(Color::DarkGray)),
-            Line::styled(
-                "C-b : then  term <name> [command]",
-                Style::new().fg(Color::DarkGray),
-            ),
-        ]);
-        f.render_widget(hint, inner);
         return;
     };
     if !t.view.exited
@@ -392,6 +401,7 @@ fn draw_terminal(f: &mut Frame, app: &mut App, inner: Rect, focused: bool) {
             cols: inner.width,
         });
     }
+    app.term_area = inner;
     let Some(t) = app.terms.get(app.term) else {
         return;
     };
@@ -449,18 +459,6 @@ fn scroll_to(offset: usize, sel: Option<usize>, len: usize, fits: usize) -> usiz
 fn draw_tasks(f: &mut Frame, app: &mut App, inner: Rect, focused: bool) {
     let rows = app.task_rows();
     let dim = Style::new().fg(Color::DarkGray);
-    if rows.is_empty() {
-        let lines = if app.picked().is_some() {
-            vec![
-                Line::styled("no tasks yet", dim),
-                Line::styled("its master's subagents show up here", dim),
-            ]
-        } else {
-            vec![Line::styled("pick an objective to see its tasks", dim)]
-        };
-        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
-        return;
-    }
     let height = inner.height as usize;
     let sel = rows.iter().position(|id| *id == app.tasks_sel);
     app.tasks_offset = scroll_to(app.tasks_offset, sel, rows.len(), height);
@@ -567,46 +565,10 @@ fn draw_objectives(f: &mut Frame, app: &mut App, inner: Rect, focused: bool) {
             );
         }
     }
-    if app.objectives.is_empty() {
-        let skip = OBJECTIVE_ROWS as u16 + 1;
-        let hint = Rect {
-            y: inner.y + skip,
-            height: inner.height.saturating_sub(skip),
-            ..inner
-        };
-        let text = "tell meta what you want: each objective it starts shows up here";
-        f.render_widget(
-            Paragraph::new(Line::styled(text, dim)).wrap(Wrap { trim: true }),
-            hint,
-        );
-    }
 }
 
-fn draw_center(f: &mut Frame, app: &mut App, inner: Rect, focused: bool) {
-    let id = app.center.clone();
-    let Some(agent) = app.agent(&id) else { return };
-    let hint = (agent.role == Role::Worker).then(|| {
-        let master = app.master_of(&id).unwrap_or_default();
-        let n = app.objective_number(&master).unwrap_or(0);
-        format!("read-only: subagents take orders from {master} (C-b {n})")
-    });
-    let placeholder = if agent.role == Role::Meta {
-        "tell meta what you want".to_string()
-    } else {
-        format!("talk to {}", agent.label)
-    };
-    draw_conversation(f, app, &id, inner, focused, &placeholder, hint);
-}
-
-fn draw_conversation(
-    f: &mut Frame,
-    app: &mut App,
-    id: &str,
-    area: Rect,
-    focused: bool,
-    placeholder: &str,
-    hint: Option<String>,
-) {
+fn draw_center(f: &mut Frame, app: &mut App, area: Rect, focused: bool) {
+    let id = &app.center.clone();
     if area.height < 2 {
         return;
     }
@@ -640,19 +602,19 @@ fn draw_conversation(
         .settings
         .inline_images
         .then_some((&mut app.pictures, (chat.height * 3 / 5).max(6)));
-    let (lines, placed) = render_log(
+    let (rows, placed) = render_log(
         app.logs.get(id).map_or(&[][..], Vec::as_slice),
         chat.width as usize,
         pictures,
     );
     let height = chat.height as usize;
     let scroll = app.scrolls.entry(id.to_string()).or_default();
-    *scroll = (*scroll).min(lines.len().saturating_sub(height));
-    let end = lines.len() - *scroll;
+    *scroll = (*scroll).min(rows.len().saturating_sub(height));
+    let end = rows.len() - *scroll;
     let start = end.saturating_sub(height);
-    for (i, line) in lines[start..end].iter().enumerate() {
+    for (i, row) in rows[start..end].iter().enumerate() {
         f.render_widget(
-            line.clone(),
+            row.line.clone(),
             Rect {
                 y: chat.y + i as u16,
                 height: 1,
@@ -695,13 +657,18 @@ fn draw_conversation(
             Picture::Failed(e) => note(f, &format!("can't show this image: {e}")),
         }
     }
+    app.chat = Chat {
+        area: chat,
+        rows: rows.into_iter().skip(start).take(end - start).collect(),
+    };
 
     let width = prompt.width as usize;
     let input = app.inputs.get(id).cloned().unwrap_or_default();
     let empty = app.input_is_empty(id);
-    let approval = app.agent(id).and_then(|a| a.approval.clone());
-    let line = match (approval, hint) {
-        (Some(approval), _) if empty => {
+    let agent = app.agent(id);
+    let read_only = agent.is_some_and(|a| a.role == Role::Worker);
+    let line = match agent.and_then(|a| a.approval.clone()) {
+        Some(approval) if empty => {
             let keys = "  y allow · n deny";
             let room = width.saturating_sub("approve? ".width() + keys.width());
             Line::from(vec![
@@ -716,14 +683,8 @@ fn draw_conversation(
                 Span::styled(keys, Style::new().fg(Color::DarkGray)),
             ])
         }
-        (_, Some(hint)) => Line::styled(truncate(&hint, width), Style::new().fg(Color::DarkGray)),
-        _ if empty && !focused => Line::from(vec![
-            Span::styled("❯ ", Style::new().fg(Color::DarkGray)),
-            Span::styled(
-                truncate(placeholder, width.saturating_sub(2)),
-                Style::new().fg(Color::DarkGray),
-            ),
-        ]),
+        _ if read_only => Line::default(),
+        _ if empty && !focused => Line::styled("❯ ", Style::new().fg(Color::DarkGray)),
         _ => {
             let visible = tail(&input.replace('\n', "⏎"), width.saturating_sub(3));
             if focused && 2 + visible.width() < width {
@@ -758,17 +719,97 @@ struct Placement {
     size: Size,
 }
 
+/// How a conversation row continues the row above it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Join {
+    Newline,
+    /// Wrapped at a space, which the wrap dropped.
+    Space,
+    /// Wrapped inside a word too long for the row.
+    Direct,
+}
+
+#[derive(Clone)]
+pub struct ChatRow {
+    line: Line<'static>,
+    /// Columns of decoration (❯, •, the wrap indent) before the text.
+    lead: usize,
+    join: Join,
+}
+
+impl ChatRow {
+    fn blank() -> Self {
+        ChatRow {
+            line: Line::default(),
+            lead: 0,
+            join: Join::Newline,
+        }
+    }
+}
+
+/// The conversation rows on screen last frame, for copying a mouse selection.
+#[derive(Default)]
+pub struct Chat {
+    pub area: Rect,
+    rows: Vec<ChatRow>,
+}
+
+impl Chat {
+    /// The text from `start` to `end` (both included), without decorations or display wraps.
+    pub fn text_between(&self, start: Position, end: Position) -> String {
+        let mut out = String::new();
+        for y in start.y..=end.y {
+            let Some(row) = self.rows.get(usize::from(y.saturating_sub(self.area.y))) else {
+                break;
+            };
+            if y > start.y {
+                match row.join {
+                    Join::Newline => out.push('\n'),
+                    Join::Space => out.push(' '),
+                    Join::Direct => {}
+                }
+            }
+            let col = |x: u16| usize::from(x.saturating_sub(self.area.x));
+            let from = if y == start.y { col(start.x) } else { 0 };
+            let to = if y == end.y {
+                col(end.x) + 1
+            } else {
+                usize::MAX
+            };
+            let text: String = row.line.spans.iter().map(|s| s.content.as_ref()).collect();
+            out.push_str(columns(&text, from.max(row.lead), to).trim_end());
+        }
+        out
+    }
+}
+
+/// The part of `s` in display columns `from..to`.
+fn columns(s: &str, from: usize, to: usize) -> &str {
+    let mut col = 0;
+    let mut start = None;
+    for (i, ch) in s.char_indices() {
+        if col >= to {
+            return &s[start.unwrap_or(i)..i];
+        }
+        if start.is_none() && col >= from {
+            start = Some(i);
+        }
+        col += ch.width().unwrap_or(0);
+    }
+    &s[start.unwrap_or(s.len())..]
+}
+
 /// `pictures` comes with the most rows one image may take; without it images stay as their captions.
 fn render_log(
     log: &[Msg],
     width: usize,
     mut pictures: Option<(&mut Pictures, u16)>,
-) -> (Vec<Line<'static>>, Vec<Placement>) {
+) -> (Vec<ChatRow>, Vec<Placement>) {
     let mut out = Vec::new();
     let mut placed = Vec::new();
     for (i, msg) in log.iter().enumerate() {
         if i > 0 && (group(msg.kind) != group(log[i - 1].kind) || msg.kind == Kind::Agent) {
-            out.push(Line::default());
+            out.push(ChatRow::blank());
         }
         let (prefix, prefix_style, text_style) = match msg.kind {
             Kind::You => (
@@ -795,7 +836,7 @@ fn render_log(
             ),
         };
         let indent = prefix.width();
-        for (j, chunk) in wrap(&msg.text, width.saturating_sub(indent).max(1))
+        for (j, (chunk, join)) in wrap(&msg.text, width.saturating_sub(indent).max(1))
             .into_iter()
             .enumerate()
         {
@@ -804,10 +845,14 @@ fn render_log(
             } else {
                 " ".repeat(indent)
             };
-            out.push(Line::from(vec![
-                Span::styled(lead, prefix_style),
-                Span::styled(chunk, text_style),
-            ]));
+            out.push(ChatRow {
+                line: Line::from(vec![
+                    Span::styled(lead, prefix_style),
+                    Span::styled(chunk, text_style),
+                ]),
+                lead: indent,
+                join,
+            });
         }
         let Some((pictures, max_rows)) = pictures.as_mut() else {
             continue;
@@ -821,27 +866,32 @@ fn render_log(
                         path: path.clone(),
                         size,
                     });
-                    out.resize(out.len() + size.height as usize, Line::default());
+                    out.resize(out.len() + size.height as usize, ChatRow::blank());
                 }
-                Err(e) => out.push(Line::styled(
-                    format!("  can't show this image: {e}"),
-                    Style::new().fg(Color::DarkGray),
-                )),
+                Err(e) => out.push(ChatRow {
+                    line: Line::styled(
+                        format!("  can't show this image: {e}"),
+                        Style::new().fg(Color::DarkGray),
+                    ),
+                    ..ChatRow::blank()
+                }),
             }
         }
     }
     (out, placed)
 }
 
-fn wrap(text: &str, width: usize) -> Vec<String> {
+fn wrap(text: &str, width: usize) -> Vec<(String, Join)> {
     let mut out = Vec::new();
     for para in text.split('\n') {
         let mut line = String::new();
+        let mut join = Join::Newline;
         let mut used = 0;
         for word in para.split(' ') {
             let w = word.width();
             if used > 0 && used + 1 + w > width {
-                out.push(std::mem::take(&mut line));
+                out.push((std::mem::take(&mut line), join));
+                join = Join::Space;
                 used = 0;
             }
             if used > 0 {
@@ -852,7 +902,8 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
                 for ch in word.chars() {
                     let cw = ch.width().unwrap_or(0);
                     if used + cw > width {
-                        out.push(std::mem::take(&mut line));
+                        out.push((std::mem::take(&mut line), join));
+                        join = Join::Direct;
                         used = 0;
                     }
                     line.push(ch);
@@ -863,7 +914,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
                 used += w;
             }
         }
-        out.push(line);
+        out.push((line, join));
     }
     out
 }
@@ -1277,7 +1328,7 @@ fn draw_settings(f: &mut Frame, app: &mut App, sel: usize, main: Rect) {
     }
 
     let mut lines = vec![Line::default()];
-    for chunk in wrap(about, inner.width.saturating_sub(4) as usize) {
+    for (chunk, _) in wrap(about, inner.width.saturating_sub(4) as usize) {
         lines.push(Line::from(format!("  {chunk}")));
     }
     lines.push(Line::default());
@@ -1317,7 +1368,7 @@ fn draw_help(f: &mut Frame, app: &mut App) {
         ("  o", "next pane".into()),
         ("  z", "zoom the focused pane".into()),
         ("  s", "settings: layout, widths, key bar".into()),
-        ("  0", "meta: tell it what you want".into()),
+        ("  0", "meta".into()),
         ("  1-9", "objective N: its master and its tasks".into()),
         ("  t", "next shared terminal".into()),
         ("  w", "let agents type into this terminal".into()),
@@ -1358,6 +1409,7 @@ fn draw_help(f: &mut Frame, app: &mut App) {
             ),
         ),
         ("mouse", "click panes and bar chips, drag borders".into()),
+        ("", "drag over text to copy it".into()),
         ("", String::new()),
     ];
     if app.in_app {
@@ -1365,7 +1417,6 @@ fn draw_help(f: &mut Frame, app: &mut App) {
             ("window", "⌘O open a folder, ⌘N new window".into()),
             ("", "⌘W closes it, agents keep running".into()),
             ("", "⌘= ⌘- ⌘0 text size, ⌃⌘F full screen".into()),
-            ("", "⌥-drag selects text, ⌘C copies it".into()),
             ("", String::new()),
         ]);
     }

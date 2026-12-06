@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::io::Write;
 use std::num::NonZeroU16;
 use std::os::unix::net::UnixStream;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use ratatui::crossterm::event::{
@@ -36,6 +38,39 @@ enum Dir {
     Right,
     Up,
     Down,
+}
+
+/// Text the person is selecting with the mouse, within one pane.
+#[derive(Clone, Copy)]
+pub struct Selection {
+    pub pane: Pane,
+    pub area: Rect,
+    pub anchor: Position,
+    pub head: Position,
+}
+
+impl Selection {
+    /// Both ends in reading order.
+    pub fn ends(&self) -> (Position, Position) {
+        let (a, h) = (self.anchor, self.head);
+        if (a.y, a.x) <= (h.y, h.x) {
+            (a, h)
+        } else {
+            (h, a)
+        }
+    }
+
+    /// Past the top or bottom of the pane selects to its first or last cell.
+    fn extend_to(&mut self, x: u16, y: u16) {
+        let r = self.area;
+        self.head = if y < r.y {
+            Position::new(r.x, r.y)
+        } else if y >= r.bottom() {
+            Position::new(r.right() - 1, r.bottom() - 1)
+        } else {
+            Position::new(x.clamp(r.x, r.right() - 1), y)
+        };
+    }
 }
 
 /// A pane border the person is dragging with the mouse.
@@ -108,6 +143,10 @@ pub struct App {
     /// Clickable regions from the last frame in drawing order, so later ones sit on top.
     pub hits: Vec<(Rect, Click)>,
     drag: Option<Drag>,
+    pub selection: Option<Selection>,
+    /// Where the shared terminal and the conversation were drawn last frame.
+    pub term_area: Rect,
+    pub chat: ui::Chat,
     pub quit: bool,
     pub exit_reason: Option<String>,
     pub dirty: bool,
@@ -146,6 +185,9 @@ impl App {
             area: Rect::default(),
             hits: Vec::new(),
             drag: None,
+            selection: None,
+            term_area: Rect::default(),
+            chat: ui::Chat::default(),
             quit: false,
             exit_reason: None,
             dirty: true,
@@ -231,14 +273,7 @@ impl App {
                 .find(|o| o.number == objective.number)
             {
                 Some(existing) => *existing = objective,
-                None => {
-                    let n = objective.number;
-                    self.flash(format!(
-                        "started objective #{n} {}: C-b {n} opens it",
-                        objective.title
-                    ));
-                    self.objectives.push(objective);
-                }
+                None => self.objectives.push(objective),
             },
             ServerMsg::Term { term } => {
                 match self.terms.iter().position(|t| t.view.name == term.name) {
@@ -880,44 +915,66 @@ impl App {
                     self.click(click);
                     return;
                 }
-                if self.zoomed {
-                    return;
-                }
-                if let Some(drag) = self.border_at(x, y) {
-                    self.drag = Some(drag);
-                    return;
-                }
-                let Some(pane) = self.pane_at(x, y) else {
-                    return;
-                };
-                self.focus_pane(pane);
-                let top = ui::layout(self.area, &self.settings).rect(pane).y + 1;
-                let row = y.saturating_sub(top) as usize;
-                match pane {
-                    Pane::Tasks => {
-                        if let Some(id) = self.task_rows().into_iter().nth(row + self.tasks_offset)
-                        {
-                            self.set_center(id);
-                        }
+                if !self.zoomed {
+                    if let Some(drag) = self.border_at(x, y) {
+                        self.drag = Some(drag);
+                        return;
                     }
-                    Pane::Objectives => {
-                        let index = row / ui::OBJECTIVE_ROWS + self.objectives_offset;
-                        if let Some(lead) = self.row_lead(index) {
-                            self.set_center(lead);
+                    let Some(pane) = self.pane_at(x, y) else {
+                        return;
+                    };
+                    self.focus_pane(pane);
+                    let top = ui::layout(self.area, &self.settings).rect(pane).y + 1;
+                    let row = y.saturating_sub(top) as usize;
+                    match pane {
+                        Pane::Tasks => {
+                            if let Some(id) =
+                                self.task_rows().into_iter().nth(row + self.tasks_offset)
+                            {
+                                self.set_center(id);
+                            }
                         }
+                        Pane::Objectives => {
+                            let index = row / ui::OBJECTIVE_ROWS + self.objectives_offset;
+                            if let Some(lead) = self.row_lead(index) {
+                                self.set_center(lead);
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
+                let at = Position { x, y };
+                self.selection = [
+                    (Pane::Terminal, self.term_area),
+                    (Pane::Center, self.chat.area),
+                ]
+                .into_iter()
+                .find(|(_, area)| area.contains(at))
+                .map(|(pane, area)| Selection {
+                    pane,
+                    area,
+                    anchor: at,
+                    head: at,
+                });
             }
             MouseEventKind::Drag(MouseButton::Left) => {
                 if let Some(drag) = self.drag {
                     self.drag_to(drag, x, y);
+                    self.dirty = true;
+                } else if let Some(selection) = &mut self.selection {
+                    selection.extend_to(x, y);
                     self.dirty = true;
                 }
             }
             MouseEventKind::Up(MouseButton::Left) => {
                 if self.drag.take().is_some() {
                     self.settings.save();
+                }
+                if let Some(selection) = self.selection.take() {
+                    self.dirty = true;
+                    if selection.anchor != selection.head {
+                        self.copy(selection);
+                    }
                 }
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
@@ -957,6 +1014,30 @@ impl App {
                 self.change_setting(FIELDS[i], step);
             }
             Click::Nothing => {}
+        }
+    }
+
+    fn copy(&mut self, selection: Selection) {
+        let (start, end) = selection.ends();
+        let text = match selection.pane {
+            Pane::Terminal => self.current_term().map_or_else(String::new, |t| {
+                let screen = t.parser.screen();
+                let (rows, cols) = screen.size();
+                let (row, col) = (
+                    |y: u16| y.saturating_sub(selection.area.y).min(rows.get() - 1),
+                    |x: u16| x.saturating_sub(selection.area.x).min(cols.get() - 1),
+                );
+                screen.contents_between(row(start.y), col(start.x), row(end.y), col(end.x) + 1)
+            }),
+            _ => self.chat.text_between(start, end),
+        };
+        let text = text.trim_end();
+        if text.is_empty() {
+            return;
+        }
+        match copy_to_clipboard(text) {
+            Ok(()) => self.flash("copied"),
+            Err(e) => self.flash(format!("couldn't copy: {e:#}")),
         }
     }
 
@@ -1011,6 +1092,32 @@ impl App {
             .or_default()
             .push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
     }
+}
+
+/// pbcopy when booba runs on this Mac; otherwise OSC 52, which asks the terminal itself (even
+/// across ssh) to set its clipboard.
+fn copy_to_clipboard(text: &str) -> Result<()> {
+    let ssh = std::env::var_os("SSH_TTY").is_some() || std::env::var_os("SSH_CONNECTION").is_some();
+    if cfg!(target_os = "macos") && !ssh {
+        // Without a UTF-8 locale (apps opened from Finder have none) pbcopy garbles non-ASCII text.
+        let mut pbcopy = Command::new("pbcopy")
+            .env("LC_ALL", "en_US.UTF-8")
+            .stdin(Stdio::piped())
+            .spawn()?;
+        pbcopy
+            .stdin
+            .take()
+            .context("pbcopy has no stdin")?
+            .write_all(text.as_bytes())?;
+        if !pbcopy.wait()?.success() {
+            bail!("pbcopy failed");
+        }
+        return Ok(());
+    }
+    let mut out = std::io::stdout();
+    write!(out, "\x1b]52;c;{}\x07", B64.encode(text))?;
+    out.flush()?;
+    Ok(())
 }
 
 fn key_bytes(key: KeyEvent, app_cursor: bool) -> Option<Vec<u8>> {

@@ -52,6 +52,8 @@ async function main() {
   const current = getCurrentWebviewWindow();
   await current.listen("folder", () => start());
   await current.listen("zoom", (event) => zoom(event.payload));
+  // F1 toggles the keys popup in booba's TUI.
+  await current.listen("keys", () => running && invoke("pty_write", { data: "\x1bOP" }));
   await getCurrentWebview().onDragDropEvent((event) => {
     if (event.payload.type === "drop" && running) term.paste(event.payload.paths.map(shellQuote).join(" "));
   });

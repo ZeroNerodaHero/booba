@@ -99,6 +99,8 @@ pub struct App {
     pub zoomed: bool,
     pub prefix: bool,
     pub help: bool,
+    /// Running in booba.app's window rather than a terminal.
+    pub in_app: bool,
     pub inputs: HashMap<String, String>,
     pub attachments: HashMap<String, Vec<Attachment>>,
     pub pictures: Pictures,
@@ -136,6 +138,7 @@ impl App {
             zoomed: false,
             prefix: false,
             help: false,
+            in_app: std::env::var("TERM_PROGRAM").is_ok_and(|p| p == "booba"),
             inputs: HashMap::new(),
             attachments: HashMap::new(),
             pictures,
@@ -443,10 +446,21 @@ impl App {
 
     pub fn on_key(&mut self, key: KeyEvent) {
         self.dirty = true;
+        // booba.app sends F1 for ⌘H, so it works whatever is half-typed.
+        if key.code == KeyCode::F(1) {
+            self.prefix = false;
+            self.settings_open = None;
+            self.help = !self.help;
+            return;
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let ctrl_b = ctrl && key.code == KeyCode::Char('b');
         if self.command.is_some() {
-            self.command_key(key);
+            if self.help {
+                self.help = false;
+            } else {
+                self.command_key(key);
+            }
             return;
         }
         if self.prefix {

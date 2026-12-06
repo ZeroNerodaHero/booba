@@ -887,6 +887,8 @@ fn draw_status(f: &mut Frame, app: &mut App, area: Rect) {
     let clock = chrono::Local::now().format("%H:%M %d-%b-%y");
     let keys = if app.settings.key_bar {
         ""
+    } else if app.in_app {
+        "⌘H keys  "
     } else {
         "C-b ? keys  "
     };
@@ -1091,7 +1093,12 @@ fn draw_keybar(f: &mut Frame, app: &mut App, area: Rect) {
             Click::Settings,
             app.settings_open.is_some(),
         ),
-        ("C-b ?", "keys", Click::Help, app.help),
+        (
+            if app.in_app { "⌘H" } else { "C-b ?" },
+            "keys",
+            Click::Help,
+            app.help,
+        ),
     ];
     let right_width: u16 = right
         .iter()
@@ -1251,10 +1258,14 @@ fn draw_settings(f: &mut Frame, app: &mut App, sel: usize, main: Rect) {
 }
 
 fn draw_help(f: &mut Frame, app: &mut App) {
-    let rows: Vec<(&str, String)> = vec![
+    let mut rows: Vec<(&str, String)> = vec![
         (
             "anywhere",
             "shift+arrows move between panes (see settings)".into(),
+        ),
+        (
+            "",
+            format!("{} shows these keys", if app.in_app { "⌘H" } else { "F1" }),
         ),
         ("prefix", "Ctrl-b, then:".into()),
         ("  h j k l / ←↓↑→", "move between panes".into()),
@@ -1297,12 +1308,21 @@ fn draw_help(f: &mut Frame, app: &mut App) {
         ),
         ("mouse", "click panes and bar chips, drag borders".into()),
         ("", String::new()),
-        (
-            "logs",
-            app.session_dir
-                .replace(&std::env::var("HOME").unwrap_or_default(), "~"),
-        ),
     ];
+    if app.in_app {
+        rows.extend([
+            ("window", "⌘O open a folder, ⌘N new window".into()),
+            ("", "⌘W closes it, agents keep running".into()),
+            ("", "⌘= ⌘- ⌘0 text size, ⌃⌘F full screen".into()),
+            ("", "⌥-drag selects text, ⌘C copies it".into()),
+            ("", String::new()),
+        ]);
+    }
+    rows.push((
+        "logs",
+        app.session_dir
+            .replace(&std::env::var("HOME").unwrap_or_default(), "~"),
+    ));
     let lines: Vec<Line> = rows
         .into_iter()
         .map(|(k, v)| {
@@ -1312,7 +1332,7 @@ fn draw_help(f: &mut Frame, app: &mut App) {
             ])
         })
         .collect();
-    let area = popup(f.area(), 70, lines.len() as u16 + 2);
+    let area = popup(f.area(), 74, lines.len() as u16 + 2);
     f.render_widget(Clear, area);
     let block = Block::bordered()
         .border_style(Style::new().fg(Color::Yellow))

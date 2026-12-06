@@ -321,7 +321,8 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         .separator()
         .services()
         .separator()
-        .hide()
+        // Not the stock Hide item, which takes ⌘H from Keyboard Shortcuts.
+        .text("hide", "Hide booba")
         .hide_others()
         .show_all()
         .separator()
@@ -347,8 +348,11 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         .separator()
         .bring_all_to_front()
         .build()?;
+    let help = SubmenuBuilder::new(app, "Help")
+        .item(&item("keys", "Keyboard Shortcuts", "CmdOrCtrl+H")?)
+        .build()?;
     MenuBuilder::new(app)
-        .items(&[&booba, &file, &edit, &view, &window])
+        .items(&[&booba, &file, &edit, &view, &window, &help])
         .build()
 }
 
@@ -367,6 +371,14 @@ fn on_menu(app: &AppHandle, event: MenuEvent) {
         "open-folder" => pick_folder(app, focused(app)),
         "check-updates" => updates::check_now(app),
         "install-command" => install_command(app),
+        "hide" => {
+            let _ = app.hide();
+        }
+        "keys" => {
+            if let Some(label) = focused(app) {
+                let _ = app.emit_to(EventTarget::webview_window(label), "keys", ());
+            }
+        }
         zoom @ ("zoom-in" | "zoom-out" | "zoom-reset") => {
             if let Some(label) = focused(app) {
                 let _ = app.emit_to(EventTarget::webview_window(label), "zoom", zoom);

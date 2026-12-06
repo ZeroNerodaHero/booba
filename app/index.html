@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>booba</title>
+    <script type="module" src="/src/main.js"></script>
+  </head>
+  <body>
+    <div id="update" hidden>
+      <span id="update-text"></span>
+      <button id="update-restart">Restart</button>
+    </div>
+    <main id="welcome" hidden>
+      <h1>booba</h1>
+      <p class="tagline">A tmux-style workspace for Claude Code agents.</p>
+      <button id="open" class="primary">Open Folder… <kbd>⌘O</kbd></button>
+      <p class="hint">Open the folder that holds your projects. The meta agent picks which project each objective works in.</p>
+      <section id="recent-section" hidden>
+        <h2>Recent</h2>
+        <ul id="recent"></ul>
+      </section>
+      <footer id="version"></footer>
+    </main>
+    <div id="terminal" hidden></div>
+    <div id="detached" hidden>
+      <p>booba detached. Your agents keep running.</p>
+      <p><kbd>Enter</kbd> reattaches, <kbd>⌘W</kbd> closes the window.</p>
+    </div>
+  </body>
+</html>

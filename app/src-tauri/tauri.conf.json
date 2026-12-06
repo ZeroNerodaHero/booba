@@ -1,0 +1,37 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "booba",
+  "mainBinaryName": "booba",
+  "identifier": "com.zeronerodahero.booba",
+  "build": {
+    "beforeDevCommand": "npm run sidecar && npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run sidecar && npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app"],
+    "category": "DeveloperTool",
+    "shortDescription": "A tmux-style workspace for Claude Code agents",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.png"],
+    "externalBin": ["binaries/booba-cli"],
+    "createUpdaterArtifacts": true,
+    "macOS": {
+      "minimumSystemVersion": "12.0",
+      "signingIdentity": "-"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDNDNTZCNTJDQjY2QTE5OUEKUldTYUdXcTJMTFZXUExqQ0x2dEhvM0hkSGxLdXYyb2kwRS82V1BacnV2VW1GWml4TGtCak0vSlAK",
+      "endpoints": ["https://github.com/ZeroNerodaHero/booba/releases/latest/download/latest.json"]
+    }
+  }
+}

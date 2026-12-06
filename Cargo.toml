@@ -1,0 +1,35 @@
+[workspace]
+members = [".", "app/src-tauri"]
+default-members = ["."]
+
+[workspace.package]
+# Release builds stamp 0.1.<run number> here.
+version = "0.1.0"
+
+[package]
+name = "booba"
+version.workspace = true
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+libc = "0.2"
+portable-pty = "0.9"
+ratatui = "0.30"
+ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-width = "0.2"
+uuid = { version = "1", features = ["v4"] }
+vt100 = "0.18"
+
+# Stripping some proc-macro dylibs (ctor's, via tauri) leaves a string table that newer macOS
+# dyld refuses to load, which surfaces as "can't find crate for `ctor_proc_macro`".
+[profile.release.build-override]
+strip = "none"

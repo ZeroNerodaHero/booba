@@ -1,0 +1,163 @@
+:root {
+  color-scheme: dark;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #16181d;
+  color: #c8ccd4;
+  font: 13px -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+}
+
+kbd {
+  font: 11px ui-monospace, Menlo, monospace;
+  opacity: 0.65;
+}
+
+#update {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
+  background: #1d2419;
+  border-bottom: 1px solid #2c313a;
+  color: #98c379;
+  font-size: 12px;
+}
+
+#update button {
+  padding: 2px 10px;
+  border: 1px solid #98c379;
+  border-radius: 4px;
+  background: transparent;
+  color: #98c379;
+}
+
+#welcome {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+
+#welcome h1 {
+  margin: 0;
+  color: #98c379;
+  font: 600 46px ui-monospace, Menlo, monospace;
+  letter-spacing: -0.02em;
+}
+
+.tagline {
+  margin: 0 0 10px;
+  color: #8b929e;
+}
+
+button.primary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 18px;
+  border: 0;
+  border-radius: 6px;
+  background: #98c379;
+  color: #16181d;
+  font-weight: 600;
+}
+
+.hint {
+  max-width: 420px;
+  margin: 0;
+  color: #8b929e;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+#recent-section {
+  width: min(520px, 90vw);
+  margin-top: 18px;
+}
+
+#recent-section h2 {
+  margin: 0 0 6px 10px;
+  color: #5c6370;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+#recent {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+#recent button {
+  width: 100%;
+  overflow: hidden;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #c8ccd4;
+  font: 12px ui-monospace, Menlo, monospace;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#recent button:hover {
+  background: #222630;
+}
+
+#version {
+  position: absolute;
+  bottom: 12px;
+  color: #5c6370;
+  font-size: 11px;
+}
+
+#terminal {
+  flex: 1;
+  min-height: 0;
+  padding: 6px 0 0 8px;
+}
+
+#detached {
+  position: fixed;
+  bottom: 40px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 12px 20px;
+  border: 1px solid #3e4451;
+  border-radius: 8px;
+  background: #1e2127f0;
+  text-align: center;
+}
+
+#detached p {
+  margin: 4px 0;
+}

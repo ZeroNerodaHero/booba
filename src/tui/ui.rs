@@ -5,7 +5,7 @@ use ratatui::layout::{Constraint, Layout, Margin, Rect, Size};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::merge::MergeStrategy;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use ratatui_image::sliced::{SignedPosition, SlicedImage};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -112,20 +112,18 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         panes.into_iter().map(|p| (p, areas.rect(p))).collect()
     };
 
-    // Borders first (focused pane last so its green edges win), then titles, so a shared
+    // Borders first (focused pane last so its heavy green edges win), then titles, so a shared
     // edge never paints over a neighbour's title.
     for &(pane, rect) in &panes {
-        let color = if pane == app.focus {
-            Color::Green
+        let block = Block::bordered().merge_borders(MergeStrategy::Exact);
+        let block = if pane == app.focus {
+            block
+                .border_type(BorderType::Thick)
+                .border_style(Style::new().fg(Color::Green))
         } else {
-            Color::DarkGray
+            block.border_style(Style::new().fg(Color::DarkGray))
         };
-        f.render_widget(
-            Block::bordered()
-                .merge_borders(MergeStrategy::Exact)
-                .border_style(Style::new().fg(color)),
-            rect,
-        );
+        f.render_widget(block, rect);
     }
     for &(pane, rect) in &panes {
         let inner = rect.inner(Margin::new(1, 1));
@@ -135,6 +133,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             Pane::Tasks => draw_tasks(f, app, inner, focused),
             Pane::Center => draw_center(f, app, inner, focused),
             Pane::Meta => draw_meta(f, app, inner, focused),
+        }
+        if !focused {
+            f.buffer_mut()
+                .set_style(inner, Style::new().add_modifier(Modifier::DIM));
         }
     }
     for &(pane, rect) in &panes {

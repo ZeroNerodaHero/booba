@@ -191,7 +191,7 @@ impl Daemon {
     ) {
         let Some(i) = self.agent_idx(id) else { return };
         if self.agents[i].view.role == Role::Worker {
-            self.notice("workers take orders from their master");
+            self.notice("subagents take orders from their master");
             return;
         }
         let (mut shown, mut sent, mut kept, mut paths) =

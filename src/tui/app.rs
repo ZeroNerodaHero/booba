@@ -24,11 +24,18 @@ use crate::proto::{
 pub enum Pane {
     Terminal,
     Tasks,
+    Objectives,
     Center,
     Meta,
 }
 
-const ORDER: [Pane; 4] = [Pane::Terminal, Pane::Tasks, Pane::Center, Pane::Meta];
+const ORDER: [Pane; 5] = [
+    Pane::Terminal,
+    Pane::Tasks,
+    Pane::Objectives,
+    Pane::Center,
+    Pane::Meta,
+];
 
 #[derive(Clone, Copy)]
 enum Dir {
@@ -41,8 +48,8 @@ enum Dir {
 /// A pane border the person is dragging with the mouse.
 #[derive(Clone, Copy)]
 enum Drag {
-    LeftOfCenter,
-    RightOfCenter,
+    /// The edge of this pane's column that faces the center.
+    Width(Pane),
     TermSplit,
 }
 
@@ -74,11 +81,6 @@ impl ClientTerm {
     }
 }
 
-pub struct Row {
-    pub prefix: String,
-    pub id: String,
-}
-
 pub struct App {
     out: UnixStream,
     pub session_dir: String,
@@ -92,6 +94,7 @@ pub struct App {
     pub center: Option<String>,
     pub tasks_sel: String,
     pub tasks_offset: usize,
+    pub objectives_offset: usize,
     pub focus: Pane,
     pub settings: Settings,
     /// Selected row while the settings popup is open.
@@ -130,8 +133,9 @@ impl App {
             terms: Vec::new(),
             term: 0,
             center: None,
-            tasks_sel: "meta".into(),
+            tasks_sel: String::new(),
             tasks_offset: 0,
+            objectives_offset: 0,
             focus: Pane::Meta,
             settings: Settings::load(),
             settings_open: None,
@@ -315,48 +319,26 @@ impl App {
             .map(|o| o.number)
     }
 
-    pub fn label(&self, agent: &AgentView) -> String {
-        match agent.role {
-            Role::Meta => "meta".into(),
-            Role::Master => format!("{} {}", agent.objective.unwrap_or(0), agent.label),
-            Role::Worker => agent.label.clone(),
-        }
-    }
-
     pub fn current_term(&self) -> Option<&ClientTerm> {
         self.terms.get(self.term)
     }
 
-    pub fn tree_rows(&self) -> Vec<Row> {
-        let mut rows = vec![Row {
-            prefix: String::new(),
-            id: "meta".into(),
-        }];
-        let kids: Vec<&str> = self.children("meta");
-        for (i, kid) in kids.iter().enumerate() {
-            self.walk(kid, "", i + 1 == kids.len(), &mut rows);
-        }
-        rows
+    /// The objective whose master, or one of its workers, is in the center.
+    pub fn picked(&self) -> Option<usize> {
+        let master = self.center.as_deref().and_then(|id| self.master_of(id))?;
+        self.objectives.iter().position(|o| o.master == master)
     }
 
-    fn children(&self, id: &str) -> Vec<&str> {
+    /// The picked objective's workers.
+    pub fn task_rows(&self) -> Vec<String> {
+        let Some(o) = self.picked().map(|i| &self.objectives[i]) else {
+            return Vec::new();
+        };
         self.agents
             .iter()
-            .filter(|a| a.parent.as_deref() == Some(id))
-            .map(|a| a.id.as_str())
+            .filter(|a| a.parent.as_deref() == Some(o.master.as_str()))
+            .map(|a| a.id.clone())
             .collect()
-    }
-
-    fn walk(&self, id: &str, prefix: &str, last: bool, rows: &mut Vec<Row>) {
-        rows.push(Row {
-            prefix: format!("{prefix}{}", if last { "└─ " } else { "├─ " }),
-            id: id.to_string(),
-        });
-        let child_prefix = format!("{prefix}{}", if last { "   " } else { "│  " });
-        let kids = self.children(id);
-        for (i, kid) in kids.iter().enumerate() {
-            self.walk(kid, &child_prefix, i + 1 == kids.len(), rows);
-        }
     }
 
     /// (agent, request id) of the approval that has waited longest.
@@ -496,6 +478,7 @@ impl App {
         match self.focus {
             Pane::Terminal => self.terminal_key(key),
             Pane::Tasks => self.tasks_key(key),
+            Pane::Objectives => self.objectives_key(key),
             Pane::Center => {
                 if let Some(id) = self.center.clone() {
                     self.conversation_key(&id, key);
@@ -698,32 +681,45 @@ impl App {
     }
 
     fn tasks_key(&mut self, key: KeyEvent) {
-        let rows = self.tree_rows();
-        let i = rows
-            .iter()
-            .position(|r| r.id == self.tasks_sel)
-            .unwrap_or(0);
+        let rows = self.task_rows();
+        if rows.is_empty() {
+            return;
+        }
+        let i = rows.iter().position(|id| *id == self.tasks_sel);
         let next = match key.code {
-            KeyCode::Up | KeyCode::Char('k') => i.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => (i + 1).min(rows.len() - 1),
+            KeyCode::Up | KeyCode::Char('k') => i.map_or(0, |i| i.saturating_sub(1)),
+            KeyCode::Down | KeyCode::Char('j') => i.map_or(0, |i| (i + 1).min(rows.len() - 1)),
             KeyCode::Enter => {
-                self.focus_pane(if self.tasks_sel == "meta" {
-                    Pane::Meta
-                } else {
-                    Pane::Center
-                });
+                self.focus_pane(Pane::Center);
                 return;
             }
             _ => return,
         };
-        self.select_task(rows[next].id.clone());
+        self.select_task(rows[next].clone());
     }
 
     fn select_task(&mut self, id: String) {
-        if id != "meta" {
-            self.center = Some(id.clone());
-        }
+        self.center = Some(id.clone());
         self.tasks_sel = id;
+    }
+
+    fn objectives_key(&mut self, key: KeyEvent) {
+        if self.objectives.is_empty() {
+            return;
+        }
+        let (i, last) = (self.picked(), self.objectives.len() - 1);
+        let next = match key.code {
+            KeyCode::Up | KeyCode::Char('k') => i.map_or(0, |i| i.saturating_sub(1)),
+            KeyCode::Down | KeyCode::Char('j') => i.map_or(0, |i| (i + 1).min(last)),
+            KeyCode::Enter => {
+                if self.center.is_some() {
+                    self.focus_pane(Pane::Center);
+                }
+                return;
+            }
+            _ => return,
+        };
+        self.set_center(self.objectives[next].master.clone());
     }
 
     fn conversation_key(&mut self, id: &str, key: KeyEvent) {
@@ -758,7 +754,7 @@ impl App {
             let master = self.master_of(id).unwrap_or_default();
             let n = self.objective_number(&master).unwrap_or(0);
             self.flash(format!(
-                "workers take orders from their master: C-b {n} jumps to {master}"
+                "subagents take orders from their master: C-b {n} jumps to {master}"
             ));
             return;
         }
@@ -877,11 +873,12 @@ impl App {
         if !a.main.contains(Position { x, y }) {
             return None;
         }
-        if x == a.center.x {
-            return Some(Drag::LeftOfCenter);
-        }
-        if x + 1 == a.center.right() {
-            return Some(Drag::RightOfCenter);
+        for pane in [Pane::Terminal, Pane::Objectives, Pane::Meta] {
+            let r = a.rect(pane);
+            let edge = if r.x < a.center.x { r.right() - 1 } else { r.x };
+            if x == edge {
+                return Some(Drag::Width(pane));
+            }
         }
         let split = a.term.y.max(a.tasks.y);
         (y == split && x > a.term.x && x + 1 < a.term.right()).then_some(Drag::TermSplit)
@@ -894,20 +891,18 @@ impl App {
         };
         let s = &mut self.settings;
         match drag {
-            Drag::LeftOfCenter => {
-                let left = pct(x.saturating_sub(a.main.x) + 1, a.main.width);
-                if s.master_left {
-                    s.set_master_width(left)
+            Drag::Width(pane) => {
+                let r = a.rect(pane);
+                let cells = if r.x < a.center.x {
+                    (x + 1).saturating_sub(r.x)
                 } else {
-                    s.set_side_width(left)
-                }
-            }
-            Drag::RightOfCenter => {
-                let right = pct(a.main.right().saturating_sub(x), a.main.width);
-                if s.master_left {
-                    s.set_side_width(right)
-                } else {
-                    s.set_master_width(right)
+                    r.right().saturating_sub(x)
+                };
+                let width = pct(cells, a.main.width);
+                match pane {
+                    Pane::Objectives => s.set_objectives_width(width),
+                    Pane::Meta => s.set_master_width(width),
+                    _ => s.set_side_width(width),
                 }
             }
             Drag::TermSplit => {
@@ -946,12 +941,22 @@ impl App {
                     return;
                 };
                 self.focus_pane(pane);
-                if pane == Pane::Tasks {
-                    let top = ui::layout(self.area, &self.settings).tasks.y + 1;
-                    let index = (y.saturating_sub(top)) as usize + self.tasks_offset;
-                    if let Some(row) = self.tree_rows().into_iter().nth(index) {
-                        self.select_task(row.id);
+                let top = ui::layout(self.area, &self.settings).rect(pane).y + 1;
+                let row = y.saturating_sub(top) as usize;
+                match pane {
+                    Pane::Tasks => {
+                        if let Some(id) = self.task_rows().into_iter().nth(row + self.tasks_offset)
+                        {
+                            self.select_task(id);
+                        }
                     }
+                    Pane::Objectives => {
+                        let index = row / ui::OBJECTIVE_ROWS + self.objectives_offset;
+                        if let Some(o) = self.objectives.get(index) {
+                            self.set_center(o.master.clone());
+                        }
+                    }
+                    _ => {}
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) => {
@@ -1016,7 +1021,7 @@ impl App {
                 }
                 return;
             }
-            Pane::Tasks => return,
+            Pane::Tasks | Pane::Objectives => return,
             Pane::Center => match self.center.clone() {
                 Some(id) => id,
                 None => return,

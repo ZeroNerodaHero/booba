@@ -156,7 +156,7 @@ fn tools() -> Vec<(&'static [Role], Value)> {
                 "Start a worker agent on a self-contained task. Returns the worker id right away; use agent_wait to collect its report.",
                 json!({
                     "task": string("Complete instructions. The worker sees nothing else, so include paths, context, and what to report back."),
-                    "label": string("Two or three words for the person's task tree, e.g. \"repro timeout\"."),
+                    "label": string("A few words naming the task in the person's task list, e.g. \"review PR #41\"."),
                     "isolated": {"type": "boolean", "description": "Run in a new git worktree and branch so its edits can't collide with other agents. Default false."},
                 }),
                 &["task"],
@@ -593,7 +593,7 @@ impl Daemon {
                 .collect::<Vec<_>>()
                 .join(" ")
         });
-        let label = format!("w{n} {}", clip(&words, 24));
+        let label = clip(&words, 32);
         let folder = self.master_folder(master);
         let worktree = isolated.then(|| {
             (
